@@ -1,0 +1,92 @@
+name: KRONOS AI APK Build
+
+'on':
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodu al
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK kur
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle 8.7 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: ZIP'i aç ve proje dizinini bul
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+          if [[ -z "${ZIP:-}" ]]; then
+            echo 'HATA: Depo ana dizininde ZIP bulunamadı.'
+            exit 1
+          fi
+          echo "Kullanılan ZIP: $ZIP"
+          rm -rf proj
+          mkdir -p proj
+          unzip -q "$ZIP" -d proj
+          SETTINGS="$(find proj -maxdepth 5 -type f -name settings.gradle.kts -print -quit)"
+          if [[ -z "$SETTINGS" ]]; then
+            echo 'HATA: ZIP içinde settings.gradle.kts bulunamadı.'
+            find proj -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          if [[ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]]; then
+            echo "HATA: $PROJECT_DIR/app/build.gradle.kts bulunamadı."
+            exit 1
+          fi
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Proje dizini: $PROJECT_DIR"
+
+      - name: APK derle
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: APK dosyasını doğrula
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: APK'yi Actions artifact olarak yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: KRONOS-AI-APK
+          path: ${{ steps.apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: GitHub Release oluştur
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: KRONOS AI Build ${{ github.run_number }}
+          files: ${{ steps.apk.outputs.apk_path }}
+          fail_on_unmatched_files: true
